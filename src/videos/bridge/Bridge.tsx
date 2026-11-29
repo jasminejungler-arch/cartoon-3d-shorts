@@ -6,7 +6,7 @@
 // source; the grade is display-referred, so it comes after tone mapping. Every pixel-sized parameter is specified at
 // 1080x1920 and scaled with the output size, so stills at --scale 0.5 and the 1440x2560 final match.
 // Place changes crossfade by stacking a second canvas for the fade frames; the hook ends on a 4-frame white flash.
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { AbsoluteFill, continueRender, delayRender, getInputProps, useCurrentFrame } from "remotion";
 import { ThreeCanvas } from "@remotion/three";
@@ -61,8 +61,9 @@ const Inner: React.FC<{ id: number; kit: Kit }> = ({ id, kit }) => {
     grain: new GrainEffect({ amount: 0.025, cellPx: 1.5 }), // film grain, OFF by default (inputProps post.grain): the reference measures no grain and it quadruples the file size
   }), [camera, scene]);
   useEffect(() => () => fx.ink.dispose(), [fx]);
+  const composerRef = useRef<{ passes: unknown[] } | null>(null);
   const post = useMemo(() => (
-    <EffectComposer multisampling={4}>
+    <EffectComposer ref={composerRef as never} multisampling={4}>
       {on.ink ? <primitive object={fx.ink} dispose={null} /> : null}
       {on.lens && on.pre ? <primitive object={fx.lens.pre} dispose={null} /> : null}
       {on.lens ? <primitive object={fx.lens.main} dispose={null} /> : null}
@@ -84,8 +85,24 @@ const Inner: React.FC<{ id: number; kit: Kit }> = ({ id, kit }) => {
   gradeFor(fx.grade, SHOTS[id - 1].light);
   fx.grain.seed = f; // deterministic per frame
   useEffect(() => {
-    advance(performance.now());
-  }, [f, advance, post]);
+    const h = delayRender(`bridge post frame ${f}`);
+    let cancelled = false;
+    const waitReady = () => {
+      if (cancelled) return;
+      const c = composerRef.current;
+      if (c && c.passes && c.passes.length > 1) {
+        advance(performance.now());
+        continueRender(h);
+      } else {
+        requestAnimationFrame(waitReady);
+      }
+    };
+    requestAnimationFrame(waitReady);
+    return () => {
+      cancelled = true;
+      continueRender(h);
+    };
+  }, [f, advance]);
   return (
     <>
       <primitive object={world.root} dispose={null} />
