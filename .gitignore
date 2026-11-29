@@ -1,0 +1,10 @@
+node_modules/
+out/
+backup/
+audio/_cache/
+.remotion/
+*.mp4
+*.wav
+*.jpg
+*.png
+.DS_Store

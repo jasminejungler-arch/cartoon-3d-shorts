@@ -1,0 +1,131 @@
+name: Render Cartoon 3D Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Render mode: typecheck, stills (fast preview), or video (full MP4)"
+        type: choice
+        default: stills
+        options:
+          - typecheck
+          - stills
+          - video
+      composition:
+        description: "Remotion composition ID (defined in src/Root.tsx)"
+        type: string
+        default: BridgeShort
+      frames:
+        description: "Comma-separated frame numbers for stills mode (e.g. 100,400,900)"
+        type: string
+        default: "100,400,900"
+      scale:
+        description: "Render scale (0.5 for stills, 1 for 1080p, 1.3333 for 2K)"
+        type: string
+        default: "0.5"
+      frame_range:
+        description: "Optional frame range for video mode (e.g. 0-150 for a 5s test, blank for full)"
+        type: string
+        default: ""
+      gl:
+        description: "Chromium WebGL renderer on Linux CI"
+        type: choice
+        default: swangle
+        options:
+          - swangle
+          - swiftshader
+          - angle
+      concurrency:
+        description: "Remotion render concurrency"
+        type: string
+        default: "2"
+      audio_path:
+        description: "Optional path to WAV/MP3 audio in repo to mux into final MP4"
+        type: string
+        default: ""
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install Node dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm run typecheck
+
+      - name: Ensure Remotion headless browser
+        if: inputs.mode != 'typecheck'
+        run: pnpm exec remotion browser ensure
+
+      - name: Render stills preview
+        if: inputs.mode == 'stills'
+        env:
+          REMOTION_GL: ${{ inputs.gl }}
+        run: |
+          mkdir -p out/stills
+          node scripts/bridge-stills.mjs out/stills/frame_ "${{ inputs.frames }}" "${{ inputs.scale }}" "${{ inputs.composition }}"
+
+      - name: Render video MP4
+        if: inputs.mode == 'video'
+        env:
+          REMOTION_GL: ${{ inputs.gl }}
+        run: |
+          mkdir -p out/video
+          EXTRA_ARGS=""
+          if [ -n "${{ inputs.frame_range }}" ]; then
+            EXTRA_ARGS="--frames=${{ inputs.frame_range }}"
+          fi
+          pnpm exec remotion render src/index.ts "${{ inputs.composition }}" out/video/raw.mp4 \
+            --codec h264 \
+            --crf 16 \
+            --scale "${{ inputs.scale }}" \
+            --gl "${{ inputs.gl }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --timeout 240000 \
+            $EXTRA_ARGS
+
+          if [ -n "${{ inputs.audio_path }}" ] && [ -f "${{ inputs.audio_path }}" ]; then
+            ffmpeg -y -i out/video/raw.mp4 -i "${{ inputs.audio_path }}" \
+              -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest \
+              out/video/final.mp4
+          else
+            cp out/video/raw.mp4 out/video/final.mp4
+          fi
+
+      - name: Upload rendered artifacts
+        if: inputs.mode != 'typecheck'
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-${{ inputs.composition }}-${{ inputs.mode }}-${{ github.run_number }}
+          path: |
+            out/stills/**
+            out/video/final.mp4
+          retention-days: 14
